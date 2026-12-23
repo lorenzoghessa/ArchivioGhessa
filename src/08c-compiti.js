@@ -12,8 +12,9 @@ const scaduto = v => aperto(v) && v.scadenza && v.scadenza < oggi();
 function ordinaCompiti(l) {
   return [...l].sort((a, b) => (+a.priorita || 9) - (+b.priorita || 9) || (a.scadenza || '9999').localeCompare(b.scadenza || '9999') || (b.creato || '').localeCompare(a.creato || ''));
 }
-/* Nella cartella Lavoro i compiti collegati alle cose da fare di Claudio stanno sotto la loro riga. */
-const compitiAperti = idArea => ordinaCompiti(voci(idArea, 'compito').filter(v => aperto(v) && !(idArea === 'lavoro' && /^c-\d+/.test(v.rif || ''))));
+/* Nella cartella Lavoro i compiti collegati alle cose da fare o agli obiettivi di Claudio stanno sotto la loro riga. */
+const RIF_CLAUDIO = /^(c-\d+|ob-[a-z0-9-]+)$/;
+const compitiAperti = idArea => ordinaCompiti(voci(idArea, 'compito').filter(v => aperto(v) && !(idArea === 'lavoro' && RIF_CLAUDIO.test(v.rif || ''))));
 
 function scriviAggiornamento(v, testo, campi = {}) {
   const t = (testo || '').trim() || (campi.stato === 'fatto' ? 'Segnato come fatto.' : '');
@@ -106,24 +107,69 @@ function coseClaudio() {
   return leggiTabellaMd(t, 'Aperte').filter(r => /^c-\d+/.test(r.id || '')).map(r => ({ ...r, entro: dataIt(r.scadenza), prio: +r.priorita || 9 }))
     .sort((a, b) => a.prio - b.prio || (a.entro || '9999').localeCompare(b.entro || '9999'));
 }
+/* Messaggi collegati a una voce o a un obiettivo di Claudio: gli ultimi scambi, lo stato di lettura e la casella per scrivere. */
+const messaggiClaudio = () => new Map(voci('lavoro', 'compito').filter(v => RIF_CLAUDIO.test(v.rif || '')).map(v => [v.rif, v]));
+function scambioClaudio(rif, titolo, v, conFatto) {
+  const agg = v ? v.aggiornamenti || [] : [];
+  return [
+    agg.length ? h('ul', { class: 'agg' }, agg.slice(-3).map(rigaAggiornamento)) : null,
+    v ? h('div', { class: 'compito-stato attenuato piccolo' }, daLeggere(v) ? 'Claudio non l\'ha ancora letto' : v.letto ? 'Letto da Claudio ' + testoQuando(v.letto) : '') : null,
+    casellaScrivi('Scrivi a Claudio', (t, fatto) => {
+      if (v) scriviAggiornamento(v, t, fatto ? { stato: 'fatto' } : {});
+      else metti({ id: 'cl-' + rif, area: 'lavoro', tipo: 'compito', persona: personaPredefinita(), data: oggi(), titolo: titolo.slice(0, 140), chi: 'Claude', stato: fatto ? 'fatto' : 'da fare', rif,
+        aggiornamenti: [{ quando: adesso(), chi: 'Lorenzo', testo: t || 'Segnato come fatto.' }] });
+    }, conFatto)];
+}
 function pannelloClaudio() {
   const l = coseClaudio();
   if (!l.length) return null;
-  const collegati = new Map(voci('lavoro', 'compito').filter(v => /^c-\d+/.test(v.rif || '')).map(v => [v.rif, v]));
+  const collegati = messaggiClaudio();
   return pannello('Cose da fare di lavoro',
     h('p', { class: 'attenuato piccolo' }, 'Elenco tenuto da Claudio, l\'assistente di lavoro. Scrivi sotto una voce: lo legge al passaggio successivo e aggiorna l\'elenco.'),
     h('ul', { class: 'elenco compiti-elenco' }, l.map(r => {
-      const v = collegati.get(r.id), agg = v ? v.aggiornamenti || [] : [];
       const ritardo = r.entro && r.entro < oggi() && !/delegata/i.test(r.stato);
       return h('li', { class: 'compito' },
         h('div', { class: 'tra' }, h('strong', {}, stato(ritardo ? 'ritardo' : 'vuota', r.cosa)), h('span', { class: 'attenuato piccolo' }, [r.area, r.stato, r.entro ? 'entro il ' + fmtData(r.entro) : ''].filter(Boolean).join(', '))),
         r.dettaglio ? h('details', { class: 'storia' }, h('summary', { class: 'attenuato piccolo' }, 'Dettagli'), h('div', { class: 'elenco-nota testo-lungo' }, r.dettaglio)) : null,
-        agg.length ? h('ul', { class: 'agg' }, agg.slice(-3).map(rigaAggiornamento)) : null,
-        v ? h('div', { class: 'compito-stato attenuato piccolo' }, daLeggere(v) ? 'Claudio non l\'ha ancora letto' : v.letto ? 'Letto da Claudio ' + testoQuando(v.letto) : '') : null,
-        casellaScrivi('Scrivi a Claudio', (t, fatto) => {
-          if (v) scriviAggiornamento(v, t, fatto ? { stato: 'fatto' } : {});
-          else metti({ id: 'cl-' + r.id, area: 'lavoro', tipo: 'compito', persona: personaPredefinita(), data: oggi(), titolo: r.cosa.slice(0, 140), chi: 'Claude', stato: fatto ? 'fatto' : 'da fare', rif: r.id,
-            aggiornamenti: [{ quando: adesso(), chi: 'Lorenzo', testo: t || 'Segnato come fatto.' }] });
-        }, true));
+        scambioClaudio(r.id, r.cosa, collegati.get(r.id), true));
     })));
+}
+
+/* --- Obiettivi di lavoro (lavoro/stato/obiettivi.md, li tiene Claudio): la prima cosa del quadro generale ---
+   Una sezione per obiettivo: "## ob-<id> | <titolo>", righe "- Campo: testo" e passi "- [x] fatto" o "- [ ] da fare". */
+function leggiObiettivi(testo) {
+  const out = []; let o = null;
+  for (const riga of (testo || '').split(/\r?\n/)) {
+    let m;
+    if (/^##\s/.test(riga)) { m = riga.match(/^##\s+(ob-[a-z0-9-]+)\s*\|\s*(.+?)\s*$/); o = m ? { id: m[1], titolo: m[2], passi: [], voci: [] } : null; if (o) out.push(o); continue; }
+    if (!o) continue;
+    if ((m = riga.match(/^\s*-\s+\[([ xX])\]\s+(.+?)\s*$/))) { o.passi.push({ fatto: m[1] !== ' ', testo: m[2] }); continue; }
+    if (!(m = riga.match(/^-\s+([^:]{2,20}):\s*(.*?)\s*$/))) continue;
+    const k = m[1].toLowerCase();
+    if (k === 'area') o.area = m[2]; else if (k === 'scadenza') o.entro = dataIt(m[2]); else if (k === 'stato') o.stato = m[2].toLowerCase();
+    else if (k === 'dove siamo') o.dove = m[2]; else if (k === 'prossimo passo') o.prossimo = m[2]; else if (k === 'voci') o.voci = m[2].match(/c-\d+/g) || [];
+  }
+  return out;
+}
+function pannelloObiettivi() {
+  const t = S.est && S.est.obiettivi && S.est.obiettivi.testo;
+  const l = leggiObiettivi(t).filter(o => o.stato !== 'fatto');
+  if (!l.length) return null;
+  const cose = coseClaudio(), perId = new Map(cose.map(r => [r.id, r])), collegati = messaggiClaudio();
+  const usate = new Set(l.flatMap(o => o.voci)), fuori = cose.filter(r => !usate.has(r.id)).length;
+  const quando = (t.match(/^Aggiornato il\s+(.+?)\s*$/m) || [])[1];
+  return h('section', { class: 'pannello obiettivi' }, h('h2', {}, 'Obiettivi di lavoro'),
+    h('p', { class: 'attenuato piccolo' }, (quando ? `Aggiornati il ${quando}. ` : '') + 'Tocca un obiettivo per vedere dove siamo e per scrivere a Claudio cosa è cambiato.'),
+    l.map(o => {
+      const v = collegati.get(o.id), fatti = o.passi.filter(p => p.fatto).length, ritardo = o.entro && o.entro < oggi();
+      const meta = [o.stato && o.stato !== 'in corso' ? o.stato : '', o.entro ? 'entro il ' + fmtData(o.entro) : '', o.passi.length ? `${fatti} di ${o.passi.length} passi` : ''].filter(Boolean).join(', ');
+      const righe = o.voci.map(id => perId.get(id)).filter(Boolean);
+      return h('details', { class: 'obiettivo' },
+        h('summary', {}, h('strong', {}, stato(ritardo ? 'ritardo' : v && rispostaNuova(v) ? 'ok' : 'vuota', o.titolo)), h('span', { class: 'obiettivo-meta attenuato piccolo' }, meta), o.prossimo ? h('span', { class: 'obiettivo-passo' }, 'Prossimo passo: ' + o.prossimo) : null),
+        o.dove ? h('p', { class: 'testo-lungo' }, o.dove) : null,
+        o.passi.length ? h('ul', { class: 'passi' }, o.passi.map(p => h('li', { class: p.fatto ? 'fatto' : '' }, stato(p.fatto ? 'ok' : 'vuota', p.testo)))) : null,
+        righe.length ? h('details', { class: 'storia' }, h('summary', {}, righe.length === 1 ? '1 voce collegata' : `${righe.length} voci collegate`), h('ul', { class: 'passi' }, righe.map(r => h('li', {}, r.cosa, h('span', { class: 'attenuato piccolo' }, ' ' + [r.stato, r.entro ? 'entro il ' + fmtData(r.entro) : ''].filter(Boolean).join(', ')))))) : null,
+        scambioClaudio(o.id, o.titolo, v, false));
+    }),
+    fuori ? h('p', { class: 'attenuato piccolo' }, h('a', { href: '#/a/lavoro' }, fuori === 1 ? '1 altra cosa aperta fuori dagli obiettivi' : `${fuori} altre cose aperte fuori dagli obiettivi`)) : null);
 }

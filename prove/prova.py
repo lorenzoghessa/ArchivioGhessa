@@ -103,6 +103,7 @@ def repo_iniziale():
         f"garmin/{oggi.year}.csv": ("\n".join(righe) + "\n").encode(),
         "garmin/stato.json": json.dumps(stato).encode(),
         "lavoro/stato/cose-da-fare.md": "# Cose da fare\n\n## Aperte\n| id | area | cosa | dettaglio | scadenza | priorità | stato | rinvii | origine |\n|---|---|---|---|---|---|---|---|---|\n| c-002 | UFFICIO | Seconda cosa | Altro | - | 3 | aperta | 0 | prova |\n| c-001 | UFFICIO | Rinnovare il contratto | Dettaglio lungo | 01/01/2026 | 1 | aperta | 0 | prova |\n\n## Chiuse negli ultimi 7 giorni\n| id | cosa | chiusa il |\n|---|---|---|\n| c-000 | Vecchia | 01/01/2026 |\n".encode(),
+        "lavoro/stato/obiettivi.md": "# Obiettivi di lavoro\n\nAggiornato il 01/01/2026 alle 10:00\n\n## Come si scrive\n- Area: da ignorare\n\n## ob-sede | Aprire la sede nuova\n- Area: UFFICIO\n- Scadenza: 01/01/2026\n- Stato: in corso\n- Dove siamo: Contratto scritto: manca la firma.\n- Prossimo passo: Firmare <b>il contratto</b>\n- Voci: c-001\n- [x] Scrivere il contratto\n- [ ] Firmarlo\n\n## ob-vecchio | Obiettivo finito\n- Stato: fatto\n- [x] Tutto\n".encode(),
         "rapporti/2026-09.md": "# Rapporto di settembre 2026\n\nIn breve: **tutto stabile**.\n\n## Cosa fare\n\n- Ripetere LDL\n- Camminare\n\n| Metrica | Valore |\n|---|---|\n| Passi | 8.500 |\n".encode(),
     }
 
@@ -365,6 +366,24 @@ async def main():
         await A.goto(URL + "#/")
         await A.wait_for_timeout(300)
         controlla(await A.locator("section:has(h2:text-is('Compiti')) li.compito:has-text('Prenotare il prelievo')").count() == 1, "quadro generale: compiti di tutte le cartelle")
+        ob = A.locator("section.obiettivi")
+        primo_h2 = await A.evaluate("document.querySelector('#vista section h2').textContent")
+        controlla(primo_h2 == "Obiettivi di lavoro" and await ob.locator("details.obiettivo").count() == 1 and "Obiettivo finito" not in await ob.inner_text(), f"obiettivi: primi nel quadro generale, senza quelli finiti ({primo_h2})")
+        testo_ob = await ob.locator("details.obiettivo > summary").inner_text()
+        controlla("1 di 2 passi" in testo_ob and "Firmare <b>il contratto</b>" in testo_ob and await ob.locator("text=1 altra cosa aperta fuori dagli obiettivi").count() == 1, f"obiettivi: passi, prossimo passo come testo e cose fuori elenco {testo_ob!r}")
+        await ob.locator("details.obiettivo > summary").click()
+        controlla(await ob.locator("text=Contratto scritto: manca la firma.").is_visible() and await ob.locator(".passi li.fatto").count() == 1 and await ob.locator("details.storia li:has-text('Rinnovare il contratto')").count() == 1, "obiettivi: dove siamo, passi e voci collegate")
+        await ob.locator("summary:has-text('Scrivi a Claudio')").click()
+        await ob.locator("details.scrivi textarea").fill("Firma fissata per martedì.")
+        await scatta(A, "06-obiettivi")
+        await ob.get_by_role("button", name="Invia", exact=True).click()
+        await A.wait_for_timeout(200)
+        await A.evaluate("sincronizza(true)")
+        await A.wait_for_function("S.sync.stato === 'ok'")
+        R = json.loads(repo["archivio.json"])
+        ov = next((v for v in R["voci"] if v["id"] == "cl-ob-sede"), {})
+        controlla(ov.get("rif") == "ob-sede" and ov.get("aggiornamenti", [{}])[0].get("testo") == "Firma fissata per martedì.", "obiettivi: messaggio a Claudio salvato come compito collegato")
+        controlla(await A.evaluate("compitiAperti('lavoro').every(v => v.id !== 'cl-ob-sede')"), "obiettivi: il messaggio non si ripete tra i compiti di lavoro")
         for r, n in [("#/", "10-telefono-quadro"), ("#/a/salute", "11-telefono-salute"), ("#/rapporti", "12-telefono-rapporti"), ("#/documenti", "13-telefono-documenti"), ("#/impostazioni", "14-telefono-impostazioni"), ("#/a/finanze", "15-telefono-finanze"), ("#/a/lavoro", "16-telefono-lavoro")]:
             await B.goto(URL + r)
             await B.wait_for_timeout(300)

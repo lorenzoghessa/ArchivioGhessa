@@ -6,6 +6,7 @@
      garmin/stato.json    esito dell'ultimo scaricamento
      rapporti/*.md        rapporti periodici scritti da Claude (sola lettura per la pagina)
      lavoro/stato/cose-da-fare.md  cose aperte tenute da Claudio, l'assistente di lavoro (sola lettura)
+     lavoro/stato/obiettivi.md     obiettivi di lavoro con il punto della situazione, tenuti da Claudio (sola lettura)
    Sul dispositivo tutto resta cifrato con la frase segreta, token compreso. */
 const GH = 'https://api.github.com';
 const FILE_ARCHIVIO = 'archivio.json';
@@ -152,9 +153,12 @@ async function leggiEsterni(g) {
     E.rapporti[f.name] = { sha: f.sha, testo: await ghLeggiTesto(g, 'rapporti/' + f.name) }; cambiato = true;
   }
   for (const n of Object.keys(E.rapporti)) if (!nomi.has(n)) { delete E.rapporti[n]; cambiato = true; }
-  const cf = (await elencoCartella(g, 'lavoro/stato')).find(x => x.name === 'cose-da-fare.md');
-  if (!cf && E.coseDaFare) { delete E.coseDaFare; cambiato = true; }
-  else if (cf && (!E.coseDaFare || E.coseDaFare.sha !== cf.sha)) { E.coseDaFare = { sha: cf.sha, testo: await ghLeggiTesto(g, 'lavoro/stato/cose-da-fare.md') }; cambiato = true; }
+  const statoLavoro = await elencoCartella(g, 'lavoro/stato');
+  for (const [k, nome] of [['coseDaFare', 'cose-da-fare.md'], ['obiettivi', 'obiettivi.md']]) {
+    const f = statoLavoro.find(x => x.name === nome);
+    if (!f && E[k]) { delete E[k]; cambiato = true; }
+    else if (f && (!E[k] || E[k].sha !== f.sha)) { E[k] = { sha: f.sha, testo: await ghLeggiTesto(g, 'lavoro/stato/' + nome) }; cambiato = true; }
+  }
   if (cambiato) ricostruisciEsterni();
   return cambiato;
 }
